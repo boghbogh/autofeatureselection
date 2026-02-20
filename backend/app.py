@@ -723,9 +723,10 @@ def analyze_full():
                 'error': 'problem_type is required (classification, regression, timeseries, or clustering)'
             }), 400
         
-        if not target_column:
+        # Target column is optional for clustering (unsupervised learning)
+        if not target_column and problem_type != 'clustering':
             return jsonify({
-                'error': 'target_column is required'
+                'error': 'target_column is required for supervised learning (classification, regression, timeseries)'
             }), 400
         
         session = get_session()
@@ -733,9 +734,21 @@ def analyze_full():
         # Step 1: Load data
         if join_sql:
             # Use the auto-generated JOIN SQL
-            print(f"DEBUG: Executing JOIN SQL...")
-            df = session.sql(join_sql).to_pandas()
-            print(f"DEBUG: Loaded {len(df)} rows, {len(df.columns)} columns")
+            print(f"DEBUG: Executing JOIN SQL:\n{join_sql}")
+            try:
+                df = session.sql(join_sql).to_pandas()
+                print(f"DEBUG: Loaded {len(df)} rows, {len(df.columns)} columns")
+                print(f"DEBUG: Column names: {list(df.columns)}")
+                print(f"DEBUG: Column dtypes: {df.dtypes.to_dict()}")
+            except Exception as e:
+                print(f"ERROR converting to pandas: {e}")
+                import traceback
+                traceback.print_exc()
+                return jsonify({
+                    'error': f'Failed to fetch a pandas DataFrame. The error is: {str(e)}',
+                    'sql': join_sql,
+                    'traceback': traceback.format_exc()
+                }), 500
         elif len(tables) == 1:
             # Single table - no join needed
             full_name = f"{database}.{schema}.{tables[0]}"
@@ -745,30 +758,37 @@ def analyze_full():
                 'error': 'Multiple tables provided but could not generate JOIN SQL'
             }), 400
         
-        # Ensure target column exists
+        # Ensure target column exists (if provided)
         # For semantic views with JOINs, columns are prefixed with table name
-        actual_target_column = target_column
-        if join_sql and target_table:
-            # Look for TABLE_COLUMN format
-            prefixed_target = f"{target_table}_{target_column}"
-            if prefixed_target in df.columns:
-                actual_target_column = prefixed_target
+        actual_target_column = None
+        
+        if target_column:  # Only validate if target column is provided
+            actual_target_column = target_column
+            if join_sql and target_table:
+                # Look for TABLE_COLUMN format
+                prefixed_target = f"{target_table}_{target_column}"
+                if prefixed_target in df.columns:
+                    actual_target_column = prefixed_target
+                elif target_column not in df.columns:
+                    # Try to find it with any table prefix
+                    matching_cols = [c for c in df.columns if c.endswith(f"_{target_column}")]
+                    if matching_cols:
+                        actual_target_column = matching_cols[0]
+                    else:
+                        return jsonify({
+                            'error': f'Target column "{target_column}" not found in the data. Available columns: {list(df.columns)}'
+                        }), 400
             elif target_column not in df.columns:
-                # Try to find it with any table prefix
-                matching_cols = [c for c in df.columns if c.endswith(f"_{target_column}")]
-                if matching_cols:
-                    actual_target_column = matching_cols[0]
-                else:
-                    return jsonify({
-                        'error': f'Target column "{target_column}" not found in the data. Available columns: {list(df.columns)}'
-                    }), 400
-        elif target_column not in df.columns:
-            return jsonify({
-                'error': f'Target column "{target_column}" not found in the data. Available columns: {list(df.columns)}'
-            }), 400
+                return jsonify({
+                    'error': f'Target column "{target_column}" not found in the data. Available columns: {list(df.columns)}'
+                }), 400
         
         # Step 2: Determine feature columns (all columns except target)
-        feature_columns = [c for c in df.columns if c != actual_target_column]
+        if actual_target_column:
+            feature_columns = [c for c in df.columns if c != actual_target_column]
+        else:
+            # For clustering, use all columns
+            feature_columns = list(df.columns)
         
         if len(feature_columns) == 0:
             return jsonify({
@@ -936,6 +956,7 @@ def _build_join_sql(database, schema, tables, aliases, relationships, all_column
     """
     Build JOIN SQL from parsed relationships.
     Explicitly selects columns to avoid duplicate column names.
+    Casts TIMESTAMP/DATE types to VARCHAR to avoid pandas conversion issues.
     """
     if len(tables) == 0:
         return None
@@ -978,18 +999,27 @@ def _build_join_sql(database, schema, tables, aliases, relationships, all_column
     for col_info in all_columns:
         table = col_info['table']
         column = col_info['column']
+        col_type = col_info.get('type', 'UNKNOWN')
         if table not in columns_by_table:
             columns_by_table[table] = []
-        columns_by_table[table].append(column)
+        columns_by_table[table].append({'name': column, 'type': col_type})
     
     # Build SELECT list with table prefix to make unique
+    # Cast DATE/TIMESTAMP columns to VARCHAR to avoid pandas issues
     select_items = []
+    timestamp_columns = ['CREATED_AT', 'TRANSACTION_TS', 'HIRE_DATE', 'SIGNUP_DATE', 
+                        'LAST_RESTOCKED', 'START_DATE', 'END_DATE', 'OPEN_DATE']
+    
     for table in joined_tables:
         table_alias = _get_alias_for_table(table, aliases)
         if table in columns_by_table:
-            for col in columns_by_table[table]:
-                # Use format: TABLE_COLUMN to make unique
-                select_items.append(f"{table_alias}.{col} AS {table}_{col}")
+            for col_info in columns_by_table[table]:
+                col_name = col_info['name']
+                # Cast timestamp/date columns to VARCHAR
+                if col_name in timestamp_columns or 'DATE' in col_name or 'TIMESTAMP' in col_name or '_TS' in col_name:
+                    select_items.append(f"TO_VARCHAR({table_alias}.{col_name}) AS {table}_{col_name}")
+                else:
+                    select_items.append(f"{table_alias}.{col_name} AS {table}_{col_name}")
         else:
             # If no column info, select all from this table
             select_items.append(f"{table_alias}.*")
