@@ -994,15 +994,17 @@ def _build_join_sql(database, schema, tables, aliases, relationships, all_column
             joined_tables.add(table)
     
     # Build SELECT clause with explicit column names to avoid duplicates
-    # Group columns by table
+    # Group columns by table and deduplicate
     columns_by_table = {}
     for col_info in all_columns:
         table = col_info['table']
         column = col_info['column']
         col_type = col_info.get('type', 'UNKNOWN')
         if table not in columns_by_table:
-            columns_by_table[table] = []
-        columns_by_table[table].append({'name': column, 'type': col_type})
+            columns_by_table[table] = {}
+        # Use column name as key to avoid duplicates
+        if column not in columns_by_table[table]:
+            columns_by_table[table][column] = col_type
     
     # Build SELECT list with table prefix to make unique
     # Cast DATE/TIMESTAMP columns to VARCHAR to avoid pandas issues
@@ -1013,8 +1015,7 @@ def _build_join_sql(database, schema, tables, aliases, relationships, all_column
     for table in joined_tables:
         table_alias = _get_alias_for_table(table, aliases)
         if table in columns_by_table:
-            for col_info in columns_by_table[table]:
-                col_name = col_info['name']
+            for col_name, col_type in columns_by_table[table].items():
                 # Cast timestamp/date columns to VARCHAR
                 if col_name in timestamp_columns or 'DATE' in col_name or 'TIMESTAMP' in col_name or '_TS' in col_name:
                     select_items.append(f"TO_VARCHAR({table_alias}.{col_name}) AS {table}_{col_name}")

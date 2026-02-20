@@ -9,7 +9,7 @@ import JoinInfo from './components/JoinInfo';
 import SqlPreview from './components/SqlPreview';
 import { analyzeTable, testConnection } from './services/api';
 
-const APP_VERSION = '2.0';
+const APP_VERSION = '2.1';
 
 export default function App() {
   const [tableSelection, setTableSelection] = useState(null);
