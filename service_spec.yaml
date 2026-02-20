@@ -1,0 +1,21 @@
+spec:
+  containers:
+    - name: feature-selector
+      image: /ml_hol_db/ml_hol_schema/feature_selector_repo/feature-selector:latest
+      env:
+        SNOWFLAKE_HOST: "zy40013.ap-southeast-2.snowflakecomputing.com"
+        SNOWFLAKE_ACCOUNT: "zy40013"
+        SNOWFLAKE_DATABASE: "ML_HOL_DB"
+        SNOWFLAKE_SCHEMA: "ML_HOL_SCHEMA"
+        SNOWFLAKE_WAREHOUSE: "ML_HOL_WH"
+      resources:
+        requests:
+          cpu: "0.5"
+          memory: "2Gi"
+        limits:
+          cpu: "1"
+          memory: "4Gi"
+  endpoints:
+    - name: app
+      port: 8080
+      public: true
